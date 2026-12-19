@@ -400,8 +400,11 @@ def audio_cpp_catalog() -> dict:
 
 
 _GENERIC_MODEL_TOKENS = {
-    "audio", "voice", "speech", "model", "base", "small", "large", "hf",
-    "gguf", "tts", "asr", "stt", "v1", "v2", "v3",
+    "audio", "voice", "speech", "model", "models", "base", "small", "large",
+    "hf", "gguf", "tts", "asr", "stt", "v1", "v2", "v3",
+    "meta", "google", "openai", "nvidia", "microsoft", "facebook", "qwen",
+    "llama", "mini", "micro", "preview", "multilingual", "community", "pro",
+    "local",
 }
 
 _VOICE_NAME_HINTS = (
@@ -468,40 +471,52 @@ def _audio_cpp_backend_for(repo_id: str, track: str | None = None,
         if len(primary) == 1:
             return primary[0]
 
+    repo_name = (repo_id or "").rstrip("/").split("/")[-1]
+    repo_name_cf = repo_name.casefold()
     # A third-party GGUF repository is not a convertible source checkpoint,
     # and GGUF schemas are runtime-specific. Only catalog package ids/repos
     # may select an already-converted audio.cpp artifact.
-    if "gguf" in repo_id.split("/")[-1].casefold():
+    if "gguf" in repo_name_cf:
         return None
 
-    compact = _compact_name(repo_id)
-    tokens = _name_tokens(repo_id)
+    compact = _compact_name(repo_name)
+    tokens = _name_tokens(repo_name)
     scored = []
     for backend in candidates:
         score = 0
         family_name = _compact_name(backend.family)
         display_name = _compact_name(backend.display_name)
-        if len(family_name) >= 5 and (family_name in compact or compact in family_name):
+        if len(family_name) >= 5 and (
+                family_name in compact
+                or (len(compact) >= 5 and compact not in _GENERIC_MODEL_TOKENS
+                    and compact in family_name)):
             score += 100
-        if len(display_name) >= 5 and (display_name in compact or compact in display_name):
+        if len(display_name) >= 5 and (
+                display_name in compact
+                or (len(compact) >= 5 and compact not in _GENERIC_MODEL_TOKENS
+                    and compact in display_name)):
             score += 80
         overlap = tokens & _name_tokens(
             " ".join((backend.family, backend.display_name)))
         score += 12 * len(overlap)
-        if backend.track == TTS and "tts" in value:
+        if backend.track == TTS and "tts" in repo_name_cf:
             score += 2
-        if backend.track == ASR and any(word in value for word in ("asr", "stt")):
+        if backend.track == ASR and any(word in repo_name_cf for word in ("asr", "stt")):
             score += 2
-        if backend.track == SEP and any(word in value for word in ("sep", "separation")):
+        if backend.track == SEP and any(word in repo_name_cf for word in ("sep", "separation")):
             score += 2
-        if backend.track == VC and any(word in value for word in ("vc", "conversion")):
+        if backend.track == VC and any(word in repo_name_cf for word in ("vc", "conversion")):
             score += 2
-        if backend.track == ALIGN and "align" in value:
+        if backend.track == ALIGN and "align" in repo_name_cf:
             score += 2
         if score:
             scored.append((score, backend))
     scored.sort(key=lambda item: item[0], reverse=True)
-    if not scored or scored[0][0] < 12:
+    # Without an explicit track, a single overlapping token is not enough;
+    # require either a compact substring match, >=2 overlapping tokens, or
+    # one token plus a matching track keyword (score >= 14).
+    min_score = 14 if track is None else 12
+    if not scored or scored[0][0] < min_score:
         return None
     if len(scored) > 1 and scored[0][0] == scored[1][0]:
         tied = [backend for score, backend in scored
