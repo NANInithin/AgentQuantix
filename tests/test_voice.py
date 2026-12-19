@@ -226,6 +226,65 @@ def test_audiocpp_registry_is_generated_from_the_complete_catalog():
     assert voice.backend_for("trklou/audio.cpp").family == "f5_tts"
 
 
+@pytest.mark.parametrize("repo_id", [
+    "meta-models/Muse-Glimmer-1.5-30B",
+    "meta-models/Muse-Glimmer-1.5-30B/",
+    "meta-llama/Llama-3.1-8B-Instruct",
+    "meta-llama/Meta-Llama-3-8B",
+    "Qwen/Qwen3-8B",
+    "ibm-granite/granite-4.2-3b",
+    "THUDM/glm-4-9b-chat",
+    "zai-org/GLM-4.5-Air",
+    "microsoft/Phi-4-mini-instruct",
+    "deepseek-ai/DeepSeek-R1-0528-Preview",
+    "nvidia/Nemotron-Mini-4B-Instruct",
+    "MediaTek-Research/Breeze-7B-Instruct",
+    "my-tts-org/higgs-3",
+    "org/SomeModel-Mini",
+    "org/SomeModel-Multilingual",
+    "org/llama",
+    "org/a",
+    "org/",
+])
+def test_non_voice_repos_do_not_fuzzy_match_audio_cpp(repo_id):
+    assert voice.backend_for(repo_id) is None
+
+
+def test_fuzzy_match_keeps_voice_repos_and_explicit_track():
+    assert voice.backend_for(
+        "MahmoudAshraf/mms-300m-1130-forced-aligner"
+    ).family == "mms_forced_aligner"
+    assert voice.backend_for("OuteAI/Llama-OuteTTS-1.0-1B").family == "outetts"
+    assert voice.backend_for("zai-org/GLM-TTS").family == "glm_tts"
+    assert voice.backend_for("bosonai/higgs-tts-3-4b").family == "higgs_audio_tts"
+    assert voice.backend_for("FunAudioLLM/CosyVoice2-0.5B") is None
+    assert voice.backend_for(
+        "FunAudioLLM/CosyVoice2-0.5B", track=voice.TTS
+    ).family == "cosyvoice3"
+    # Even with an explicit track, vendor-only tokens must not match.
+    assert voice.backend_for(
+        "meta-models/Muse-Glimmer-1.5-30B", track=voice.ALIGN
+    ) is None
+    assert voice.backend_for("Qwen/Qwen3-8B", track=voice.TTS) is None
+
+
+def test_router_does_not_misclassify_meta_models_llm_as_voice():
+    from agentquantix.tasks import route
+
+    result = route(
+        "meta-models/Muse-Glimmer-1.5-30B",
+        metadata={
+            "architectures": ["MuseGlimmerForConditionalGeneration"],
+            "library_name": "transformers",
+            "tags": ["transformers"],
+        },
+    )
+    assert result.pipeline == "text"
+    assert result.task == "text-generation"
+    assert result.engine == "llama.cpp"
+    assert result.family is None
+
+
 def test_whisper_command_uses_separate_cli_and_output_file(tmp_path):
     command = voice.whisper_command(
         "whisper-cli", "model.bin", "input.wav", tmp_path / "transcript",
