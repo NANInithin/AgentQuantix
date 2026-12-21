@@ -504,9 +504,9 @@ def _github_text(url, timeout=20):
 def upstream_model_spec_names(engine, ref):
     """`model_specs/*.json` filenames declared by an upstream engine revision.
 
-    One listing call answers "what does this revision declare", which is what
-    makes an upstream capability check affordable: only the few specs that
-    could plausibly name the model are ever downloaded.
+    One listing call answers "what does this revision declare". The caller
+    downloads every spec it returns rather than a name-filtered subset, because
+    two families can tie only once the whole catalog is present.
     """
     repo = VOICE_UPSTREAMS.get(engine)
     if not repo or not ref:

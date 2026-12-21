@@ -329,6 +329,114 @@ def test_no_fork_hunt_disables_the_upstream_check_too(monkeypatch):
 
 
 # =====================================================
+# CLI-level regression: the hunt must be reachable from `aqx plan`
+# =====================================================
+def _hub_metadata(monkeypatch):
+    """What the Hub actually reports for the Cohere checkpoint."""
+    from agentquantix.tasks import router
+    monkeypatch.setattr(router, "hub_metadata", lambda repo_id: {
+        "pipeline_tag": "automatic-speech-recognition",
+        "library_name": "transformers",
+        "tags": ["transformers", "automatic-speech-recognition"],
+        "model_type": "cohere_asr",
+        "architectures": ["CohereTranscribeForConditionalGeneration"],
+    })
+
+
+def test_cli_plan_reaches_the_upstream_lead_without_a_task(monkeypatch, github):
+    _, listing = github
+    listing.append("cohere_asr.json")     # the real upstream catalog ties
+    _hub_metadata(monkeypatch)
+    _install(monkeypatch, _available())
+    monkeypatch.setattr(voice_release, "find_backend_forks", lambda repo: [])
+    # The route derives the ASR task from the Hub tag, so this is the path
+    # `aqx plan <model>` takes. It used to resolve a wrong family, skip the
+    # blocked branch entirely, and die in source_metadata.
+    result = actions.plan([REPO])
+    entry = result["releases"][0]["plan"]
+    assert entry["status"] == "blocked"
+    assert entry["upstream_lead"] is not None
+    assert sorted(entry["upstream_lead"]["families"]) == [
+        "cohere_asr", "cohere_asr2"]
+    assert entry["upstream_lead"]["resolves_after_update"] is False
+
+
+def test_cli_plan_reaches_the_upstream_lead_with_an_explicit_asr_task(
+        monkeypatch, github):
+    _, listing = github
+    listing.append("cohere_asr.json")
+    _hub_metadata(monkeypatch)
+    _install(monkeypatch, _available())
+    monkeypatch.setattr(voice_release, "find_backend_forks", lambda repo: [])
+    # `--task automatic-speech-recognition` used to return status "ready" for
+    # fun_asr_nano, which skipped the hunt and sent the model to the wrong
+    # converter.
+    result = actions.plan([REPO], task="automatic-speech-recognition")
+    entry = result["releases"][0]["plan"]
+    assert entry["status"] == "blocked"
+    assert entry["upstream_lead"] is not None
+    assert entry["upstream_lead"]["family"] is None
+    # The wrong family must not come back as a route either.
+    assert result["routes"][0]["family"] is None
+
+
+def test_generic_size_token_cannot_resolve_a_different_family():
+    # "nano" is the only token "cohere-transcribe-2.0-nano" shares with
+    # fun_asr_nano, and at the track-narrowed threshold that is exactly 12
+    # points — enough to pass the gate and then fail in source_metadata.
+    assert voice.backend_for(REPO, track=voice.ASR) is None
+    allowed, _, backend = voice.execution_gate(REPO, track=voice.ASR)
+    assert not allowed and backend is None
+    # A real family match still resolves through the compact substring score,
+    # which token filtering does not touch.
+    assert voice.backend_for("FunAudioLLM/fun-asr-nano", track=voice.ASR) is not None
+
+
+def test_gguf_repository_gets_no_fuzzy_candidates():
+    backends = voice._audio_cpp_backends((COHERE_SPEC,))
+    # The guard must hold on the direct fallback path the hunt uses, not only
+    # inside the resolver.
+    assert voice._audio_cpp_fuzzy_candidates(
+        "someone/cohere-transcribe-gguf", backends) == []
+    assert voice._audio_cpp_fuzzy_candidates(REPO, backends) != []
+
+
+def test_partial_catalog_fetch_fails_closed(monkeypatch):
+    _install(monkeypatch, _available())
+    monkeypatch.setattr(
+        archsupport, "_github_json",
+        lambda url, timeout=20: [{"name": "cohere_asr2.json"},
+                                 {"name": "cohere_asr.json"}])
+
+    def _text(url, timeout=20):
+        return json.dumps(COHERE_SPEC) if url.endswith("cohere_asr2.json") else None
+
+    monkeypatch.setattr(archsupport, "_github_text", _text)
+    # The dropped spec is the one that would have tied, so a partial catalog
+    # would report a clean win that the real update turns into an ambiguity.
+    assert voice.find_upstream_family_lead(REPO) is None
+
+
+def test_source_metadata_resolves_with_the_callers_track(monkeypatch):
+    from agentquantix.pipeline import voice_release as vr
+    seen = {}
+
+    def _backend_for(repo_id, track=None, family=None):
+        seen["track"] = track
+        return None
+
+    monkeypatch.setattr(vr.voice, "backend_for", _backend_for)
+    monkeypatch.setattr(vr.voice, "execution_gate",
+                        lambda repo_id, track=None, family=None:
+                        (False, "unsupported", None))
+    with pytest.raises(vr.voice.VoiceValidationError):
+        vr.source_metadata(REPO, track=voice.ASR)
+    # Resolution narrows its threshold when a track is known; re-resolving
+    # without one rejects a source the caller already accepted.
+    assert seen["track"] == voice.ASR
+
+
+# =====================================================
 # the live gate it feeds
 # =====================================================
 def test_bundled_fallback_when_no_runtime_is_installed(monkeypatch):

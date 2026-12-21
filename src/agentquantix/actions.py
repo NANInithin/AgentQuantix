@@ -287,7 +287,8 @@ def voice_plan(repo_id, *, target_repo=None, quants=None, task=None, family=None
     requested = [voice.normalize_quant(backend, quant) for quant in (quants or available)]
     if unsupported := [quant for quant in requested if quant not in available]:
         raise ValueError(f"{backend.id} does not support {unsupported}; choose from {list(available)}")
-    source = voice_release.source_metadata(repo_id, family=family)
+    source = voice_release.source_metadata(repo_id, family=family,
+                                             track=backend.track)
     source_inputs = voice_release.audiocpp_source_plan(repo_id, backend, source.get("source_files"))
     missing_inputs = [item for item in source_inputs if item["status"] == "missing"]
     suffix = "GGUF" if backend.model_format.endswith("gguf") else "GGML"

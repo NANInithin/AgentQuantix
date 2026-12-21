@@ -405,6 +405,15 @@ _GENERIC_MODEL_TOKENS = {
     "meta", "google", "openai", "nvidia", "microsoft", "facebook", "qwen",
     "llama", "mini", "micro", "preview", "multilingual", "community", "pro",
     "local",
+    # Size and variant markers name a checkpoint *within* a family, never the
+    # family itself. "cohere-transcribe-2.0-nano" and "fun_asr_nano" share only
+    # "nano", which at 12 points is exactly the track-narrowed threshold, so
+    # counting it routed a Cohere ASR model to Fun-ASR's converter and then
+    # reported the plan as ready. A real family match still clears this through
+    # the compact substring score, which token filtering does not touch.
+    "nano", "tiny", "medium", "xl", "xxl", "huge", "lite", "ultra", "max",
+    "plus", "turbo", "fast", "instruct", "chat", "it", "sft", "dpo", "ft",
+    "finetune", "v4", "v5",
 }
 
 _VOICE_NAME_HINTS = (
@@ -519,6 +528,12 @@ def _audio_cpp_fuzzy_candidates(repo_id: str, backends, track: str | None = None
                   if track is None or backend.track == track]
     repo_name = (repo_id or "").rstrip("/").split("/")[-1]
     repo_name_cf = repo_name.casefold()
+    # A third-party GGUF repository is not a convertible source checkpoint, and
+    # GGUF schemas are runtime-specific. Only catalog package ids/repos may
+    # select an already-converted audio.cpp artifact. Guarded here as well as
+    # in the resolver because the upstream hunt calls this directly.
+    if "gguf" in repo_name_cf:
+        return []
     compact = _compact_name(repo_name)
     tokens = _name_tokens(repo_name)
     scored = []
@@ -710,7 +725,11 @@ def find_upstream_family_lead(repo_id: str, track: str | None = None,
             lambda name: archsupport.upstream_model_spec(engine, revision, name),
             names))
     specs = tuple(spec for spec in fetched if spec)
-    if not specs:
+    # Fail closed. A dropped spec can be the very family that would have tied
+    # with the one we did read, so a partial catalog would turn a genuine
+    # ambiguity into a confident wrong answer — the exact failure the
+    # full-catalog fetch exists to prevent.
+    if len(specs) != len(names):
         return None
 
     backends = _audio_cpp_backends(specs)
