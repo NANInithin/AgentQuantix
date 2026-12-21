@@ -238,12 +238,29 @@ def voice_plan(repo_id, *, target_repo=None, quants=None, task=None, family=None
     allowed, reason, backend = voice.execution_gate(
         repo_id, track=task_tracks.get(task), family=family)
     if not allowed:
-        leads = voice_release.find_backend_forks(repo_id) if hunt_forks else []
+        # Upstream first: an already-merged revision that declares this family
+        # is a real capability, while a fork or open PR is only a lead. Both
+        # stay behind the same user decision, and neither is executed here.
+        upstream = (voice.find_upstream_family_lead(
+            repo_id, track=task_tracks.get(task), family=family)
+            if hunt_forks else None)
+        leads = ([upstream] if upstream else [])
+        if hunt_forks:
+            leads += voice_release.find_backend_forks(repo_id)
+        if upstream:
+            declared = (f"family {upstream['family']}" if upstream["family"]
+                        else f"families {', '.join(upstream['families'])}")
+            next_step = (f"Upstream {upstream['backend']} {upstream['ref']} declares "
+                         f"{declared}. {upstream['next']}.")
+        elif leads:
+            next_step = ("A lead must still prove its converter, model spec, bundle "
+                         "contract, and smoke inference before execution.")
+        else:
+            next_step = "No installed backend or current fork/PR lead was found."
         return {"model": repo_id, "status": "blocked", "blocker": reason,
-                "fork_hunt": "searched" if hunt_forks else "disabled", "fork_leads": leads,
-                "next": ("A lead must still prove its converter, model spec, bundle "
-                         "contract, and smoke inference before execution."
-                         if leads else "No installed backend or current fork/PR lead was found.")}
+                "fork_hunt": "searched" if hunt_forks else "disabled",
+                "upstream_lead": upstream, "fork_leads": leads,
+                "next": next_step}
     if blocker := _audio_cpp_catalog_blocker(backend.track):
         return {"model": repo_id, "status": "blocked",
                 "task": task, "track": backend.track, "backend": backend.id,
@@ -270,7 +287,8 @@ def voice_plan(repo_id, *, target_repo=None, quants=None, task=None, family=None
     requested = [voice.normalize_quant(backend, quant) for quant in (quants or available)]
     if unsupported := [quant for quant in requested if quant not in available]:
         raise ValueError(f"{backend.id} does not support {unsupported}; choose from {list(available)}")
-    source = voice_release.source_metadata(repo_id, family=family)
+    source = voice_release.source_metadata(repo_id, family=family,
+                                             track=backend.track)
     source_inputs = voice_release.audiocpp_source_plan(repo_id, backend, source.get("source_files"))
     missing_inputs = [item for item in source_inputs if item["status"] == "missing"]
     suffix = "GGUF" if backend.model_format.endswith("gguf") else "GGML"

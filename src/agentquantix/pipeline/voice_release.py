@@ -224,11 +224,19 @@ def _snapshot(repo_id: str, destination: Path) -> tuple[Path, str | None]:
     return destination, revision
 
 
-def source_metadata(repo_id: str, api=None, family: str | None = None) -> dict:
-    """Verify that a planned voice source exists and is readable now."""
-    backend = voice.backend_for(repo_id, family=family)
+def source_metadata(repo_id: str, api=None, family: str | None = None,
+                    track: str | None = None) -> dict:
+    """Verify that a planned voice source exists and is readable now.
+
+    `track` must be the track the caller resolved with. Resolution lowers its
+    threshold when a track is known, so re-resolving here without one can reject
+    a source the caller already accepted — a plan that passed the gate would
+    then die here with the "does not resolve to a model family" error.
+    """
+    backend = voice.backend_for(repo_id, track=track, family=family)
     if backend is None:
-        allowed, reason, _ = voice.execution_gate(repo_id, family=family)
+        allowed, reason, _ = voice.execution_gate(repo_id, track=track,
+                                                 family=family)
         assert not allowed
         raise voice.VoiceValidationError(reason)
     if (repo_id.casefold().startswith("audio.cpp:")
@@ -1998,7 +2006,8 @@ def _run_audiocpp_release(repo_id: str, target_repo: str,
     from ..runtime_control import prepare_voice_runtimes
     backend = voice.backend_for(repo_id, track=track, family=options.family)
     assert backend is not None
-    source_info = (source_metadata(repo_id, family=options.family)
+    source_info = (source_metadata(repo_id, family=options.family,
+                                    track=track)
                    if track in (voice.SEP, voice.VC, voice.ALIGN) else {})
     license_name = source_info.get("license")
     if track in (voice.SEP, voice.VC, voice.ALIGN) and options.publish \

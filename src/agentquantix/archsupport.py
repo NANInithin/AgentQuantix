@@ -481,3 +481,58 @@ def find_voice_forks(candidate, use_cache=True):
             unique.append(lead)
     _voice_fork_cache_put(key, unique)
     return unique
+
+
+def _github_text(url, timeout=20):
+    """Raw response body from GitHub, or None on any failure.
+
+    Separate from :func:`_github_json` because a model spec is fetched from
+    raw.githubusercontent.com, which serves bytes rather than JSON, and
+    because a miss here must stay a miss rather than an exception.
+    """
+    headers = {"User-Agent": "AgentQuantix"}
+    if token := (os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")):
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read().decode("utf-8")
+    except (urllib.error.URLError, urllib.error.HTTPError, ValueError, OSError):
+        return None
+
+
+def upstream_model_spec_names(engine, ref):
+    """`model_specs/*.json` filenames declared by an upstream engine revision.
+
+    One listing call answers "what does this revision declare". The caller
+    downloads every spec it returns rather than a name-filtered subset, because
+    two families can tie only once the whole catalog is present.
+    """
+    repo = VOICE_UPSTREAMS.get(engine)
+    if not repo or not ref:
+        return []
+    data = _github_json(
+        f"{GITHUB_API}/repos/{repo}/contents/model_specs"
+        f"?ref={urllib.parse.quote(ref, safe='')}")
+    if not isinstance(data, list):
+        return []
+    return [str(item.get("name", "")) for item in data
+            if isinstance(item, dict) and str(item.get("name", "")).endswith(".json")]
+
+
+def upstream_model_spec(engine, ref, name):
+    """One upstream model spec, parsed. None when unreadable or malformed."""
+    repo = VOICE_UPSTREAMS.get(engine)
+    if not repo or not ref or not name:
+        return None
+    text = _github_text(
+        f"https://raw.githubusercontent.com/{repo}/"
+        f"{urllib.parse.quote(ref, safe='')}/model_specs/"
+        f"{urllib.parse.quote(name, safe='')}")
+    if text is None:
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) and value.get("family") else None

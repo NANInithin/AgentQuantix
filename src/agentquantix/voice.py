@@ -405,6 +405,15 @@ _GENERIC_MODEL_TOKENS = {
     "meta", "google", "openai", "nvidia", "microsoft", "facebook", "qwen",
     "llama", "mini", "micro", "preview", "multilingual", "community", "pro",
     "local",
+    # Size and variant markers name a checkpoint *within* a family, never the
+    # family itself. "cohere-transcribe-2.0-nano" and "fun_asr_nano" share only
+    # "nano", which at 12 points is exactly the track-narrowed threshold, so
+    # counting it routed a Cohere ASR model to Fun-ASR's converter and then
+    # reported the plan as ready. A real family match still clears this through
+    # the compact substring score, which token filtering does not touch.
+    "nano", "tiny", "medium", "xl", "xxl", "huge", "lite", "ultra", "max",
+    "plus", "turbo", "fast", "instruct", "chat", "it", "sft", "dpo", "ft",
+    "finetune", "v4", "v5",
 }
 
 _VOICE_NAME_HINTS = (
@@ -432,7 +441,22 @@ def _compact_name(value: str) -> str:
 def _audio_cpp_backend_for(repo_id: str, track: str | None = None,
                            family: str | None = None) -> VoiceBackend | None:
     catalog = audio_cpp_catalog()
-    candidates = [backend for backend in catalog["backends"]
+    return _resolve_audio_cpp_backend(
+        repo_id, catalog["backends"], catalog["package_repos"],
+        track=track, family=family)
+
+
+def _resolve_audio_cpp_backend(repo_id: str, backends, package_repos,
+                               track: str | None = None,
+                               family: str | None = None) -> VoiceBackend | None:
+    """Resolve one repository against an explicit audio.cpp catalog.
+
+    Parameterised rather than reading :func:`audio_cpp_catalog` directly so the
+    upstream capability hunt can ask "would a newer revision resolve this?"
+    using the identical rules. A lead found by a different matcher than the one
+    that runs after the update would be a promise the update cannot keep.
+    """
+    candidates = [backend for backend in backends
                   if track is None or backend.track == track]
     if family:
         exact = [backend for backend in candidates
@@ -461,7 +485,7 @@ def _audio_cpp_backend_for(repo_id: str, track: str | None = None,
     package_repo_matches = [
         backend for backend in candidates
         if any(value == repo.casefold()
-               for repo in catalog["package_repos"].get(backend.family, ()))
+               for repo in package_repos.get(backend.family, ()))
     ]
     if len(package_repo_matches) == 1:
         return package_repo_matches[0]
@@ -479,6 +503,37 @@ def _audio_cpp_backend_for(repo_id: str, track: str | None = None,
     if "gguf" in repo_name_cf:
         return None
 
+    tied = _audio_cpp_fuzzy_candidates(repo_id, candidates, track=track)
+    if not tied:
+        return None
+    if len(tied) == 1:
+        return tied[0]
+    if track is None:
+        primary = [backend for backend in tied
+                   if backend.track in (TTS, ASR)]
+        if len(primary) == 1:
+            return primary[0]
+    return None
+
+
+def _audio_cpp_fuzzy_candidates(repo_id: str, backends, track: str | None = None):
+    """Every backend tied for the best fuzzy score, or [] when none qualifies.
+
+    Split out of :func:`_resolve_audio_cpp_backend` so the upstream capability
+    hunt can tell "upstream declares nothing for this repository" apart from
+    "upstream declares two families and the choice is genuinely ambiguous".
+    Both are honest answers; only the first means an update is pointless.
+    """
+    candidates = [backend for backend in backends
+                  if track is None or backend.track == track]
+    repo_name = (repo_id or "").rstrip("/").split("/")[-1]
+    repo_name_cf = repo_name.casefold()
+    # A third-party GGUF repository is not a convertible source checkpoint, and
+    # GGUF schemas are runtime-specific. Only catalog package ids/repos may
+    # select an already-converted audio.cpp artifact. Guarded here as well as
+    # in the resolver because the upstream hunt calls this directly.
+    if "gguf" in repo_name_cf:
+        return []
     compact = _compact_name(repo_name)
     tokens = _name_tokens(repo_name)
     scored = []
@@ -511,23 +566,17 @@ def _audio_cpp_backend_for(repo_id: str, track: str | None = None,
             score += 2
         if score:
             scored.append((score, backend))
+    if not scored:
+        return []
     scored.sort(key=lambda item: item[0], reverse=True)
     # Without an explicit track, a single overlapping token is not enough;
     # require either a compact substring match, >=2 overlapping tokens, or
     # one token plus a matching track keyword (score >= 14).
     min_score = 14 if track is None else 12
-    if not scored or scored[0][0] < min_score:
-        return None
-    if len(scored) > 1 and scored[0][0] == scored[1][0]:
-        tied = [backend for score, backend in scored
-                if score == scored[0][0]]
-        if track is None:
-            primary = [backend for backend in tied
-                       if backend.track in (TTS, ASR)]
-            if len(primary) == 1:
-                return primary[0]
-        return None
-    return scored[0][1]
+    best = scored[0][0]
+    if best < min_score:
+        return []
+    return [backend for score, backend in scored if score == best]
 
 
 def backend_for(repo_id: str, track: str | None = None,
@@ -618,6 +667,125 @@ def execution_gate(repo_id: str, track: str | None = None,
         return False, f"{backend.family} is registered but disabled.", backend
     return True, (f"{backend.family} is supported through {backend.backend} "
                   f"for {backend.milestone}."), backend
+
+
+# Mirrors research.py's enrichment pool. The whole upstream catalog is read, so
+# this is what keeps a blocked plan answering in seconds rather than minutes:
+# the specs are small and independent, and a sequential sweep of a few hundred
+# of them would be pure waiting.
+_UPSTREAM_SPEC_WORKERS = 8
+
+
+def find_upstream_family_lead(repo_id: str, track: str | None = None,
+                              family: str | None = None,
+                              engine: str = "audio.cpp") -> dict | None:
+    """Does a newer upstream revision declare a family for this repository?
+
+    :func:`audio_cpp_catalog` already reads `model_specs` from the selected
+    runtime, so the live gate exists: a resolution miss means the *installed*
+    revision does not declare this repository's family. This answers the
+    question the miss leaves open — whether upstream does.
+
+    The whole upstream catalog is fetched rather than a name-filtered subset.
+    A subset answers a different question: two families that tie only once the
+    rest of the catalog is present would look like a clean win here and turn
+    into an ambiguity after the update the lead recommends. The lead has to
+    describe what the updated runtime will actually do.
+
+    The runtime update itself is deliberately not performed here. Fetching,
+    checking out and rebuilding an engine is a runtime lifecycle action with
+    its own approval gate, and model approval never implies runtime approval;
+    the lead names the exact target so that gate can be taken knowingly.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .runtimes import RuntimeManager
+
+    if backend_for(repo_id, track=track, family=family) is not None:
+        return None                      # already resolves; nothing to hunt
+    try:
+        check = RuntimeManager().check_update(engine)
+    except Exception:
+        # An unreachable GitHub or a locked runtime must not turn a clear
+        # "unsupported family" answer into an error.
+        return None
+    target = check.get("target") or {}
+    revision = target.get("revision")
+    # "current" means upstream already matches what is installed, so the miss
+    # is real. "unavailable" means the question could not be answered at all;
+    # neither is a reason to claim upstream has support.
+    if check.get("status") != "available" or not revision:
+        return None
+
+    names = archsupport.upstream_model_spec_names(engine, revision)
+    if not names:
+        return None
+    with ThreadPoolExecutor(max_workers=_UPSTREAM_SPEC_WORKERS) as pool:
+        fetched = list(pool.map(
+            lambda name: archsupport.upstream_model_spec(engine, revision, name),
+            names))
+    specs = tuple(spec for spec in fetched if spec)
+    # Fail closed. A dropped spec can be the very family that would have tied
+    # with the one we did read, so a partial catalog would turn a genuine
+    # ambiguity into a confident wrong answer — the exact failure the
+    # full-catalog fetch exists to prevent.
+    if len(specs) != len(names):
+        return None
+
+    backends = _audio_cpp_backends(specs)
+    package_repos = {spec["family"]: _audio_cpp_package_repos(spec)
+                     for spec in specs}
+    matched = _resolve_audio_cpp_backend(repo_id, backends, package_repos,
+                                         track=track, family=family)
+    if matched is not None:
+        candidates = [matched]
+    elif family:
+        return None                      # the named family is not upstream
+    else:
+        # A tie is still a capability: upstream declares these families, and
+        # the update is what makes them available. It just needs --family.
+        candidates = _audio_cpp_fuzzy_candidates(repo_id, backends, track=track)
+    if not candidates:
+        return None
+
+    families = list(dict.fromkeys(backend.family for backend in candidates))
+    upstream = archsupport.VOICE_UPSTREAMS[engine]
+    installed = check.get("installed_revision")
+    update = f"aqx runtime update {engine} --revision {revision}"
+    if matched is not None:
+        missing = (f"the installed revision {installed[:12]} does not"
+                   if installed else f"no {engine} runtime is installed")
+        why = (f"{engine} {target.get('ref')} ({revision[:12]}) declares "
+               f"family {matched.family}; {missing}")
+        next_step = (f"{update}, then re-plan so the live gate reads the "
+                     "updated model_specs")
+    else:
+        missing = (f"the installed revision {installed[:12]} declares neither"
+                   if installed else f"no {engine} runtime is installed")
+        why = (f"{engine} {target.get('ref')} ({revision[:12]}) declares "
+               f"{', '.join(families)}, which tie for this repository; "
+               f"{missing}")
+        next_step = (f"{update}, then re-plan with --family "
+                     f"{' or '.join(families)} to settle the ambiguity")
+    return {
+        "kind": "upstream-release",
+        "confidence": "high",
+        "actionable": True,
+        "backend": engine,
+        "repo": upstream,
+        "url": f"https://github.com/{upstream}",
+        "ref": target.get("ref"),
+        "revision": revision,
+        "channel": target.get("channel"),
+        "family": matched.family if matched else None,
+        "track": matched.track if matched else None,
+        "backend_id": matched.id if matched else None,
+        "families": families,
+        "resolves_after_update": matched is not None,
+        "installed_revision": installed,
+        "why": why,
+        "next": next_step,
+    }
 
 
 def advisory_catalog() -> dict:
