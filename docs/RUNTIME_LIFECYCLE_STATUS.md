@@ -110,6 +110,9 @@ Development verification on Windows / Python 3.14:
 - Extracted-wheel CLI help/runtime inventory and stdio MCP initialization/tool
   discovery passed using isolated runtime state.
 
+Current suite at `d47df8a` (Linux / Python 3.14.2, 22 December 2026):
+**771 passed, 1 skipped**, with the CI Ruff selection clean on the same tree.
+
 Still required before a release claim:
 
 - Actual clean install, migration and update/recovery runs with each existing

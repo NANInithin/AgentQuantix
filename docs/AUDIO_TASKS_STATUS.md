@@ -151,6 +151,27 @@ Enhancement diagnostics: RNNoise SNR `-2.9361 dB` vs noisy-input `19.7126 dB`
 (change `-22.6487 dB`); ZipEnhancer `9.1246 dB` vs `19.5559 dB` (change
 `-10.4313 dB`). These failures are why `s2s` is not offered.
 
+## Family resolution (December 2026)
+
+Routing changes made after the 0.5.5 acceptance. None of them accepts a new
+family or precision.
+
+- A repository that resolves to no family declared by the installed audio.cpp
+  runtime now reports an upstream lead instead of a bare dead end. The lead
+  reads the whole upstream model-spec catalog through the runtime lifecycle,
+  scores it with the same matcher an update would run, and reports the exact
+  revision plus whether the update alone resolves the family
+  (`resolves_after_update`) or whether the match is ambiguous and needs
+  `--family`. The lead never performs the runtime update; that stays behind the
+  runtime approval gate. Covered for audio.cpp only.
+- Fuzzy matching no longer counts organisation prefixes or single generic
+  tokens, including size and variant markers such as `nano`, `tiny`, `turbo`
+  and `instruct`. A compact family-name substring still resolves, so
+  `FunAudioLLM/fun-asr-nano` is unaffected.
+- `source_metadata` resolves with the caller's track, the GGUF guard holds on
+  the ambiguity-fallback path, and the hunt fails closed when a model-spec
+  download fails.
+
 ## Artifacts and remaining limits
 
 - Feasibility evidence: `/home/ubuntu/spike/0.5.5/REPORT.md` and

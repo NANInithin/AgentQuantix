@@ -16,6 +16,9 @@ shared lifecycle checks the required engines for updates, preferring a stable
 release and otherwise the upstream default branch. Ask whether a new original
 runtime should be kept for regular use: yes installs outside temp; no selects
 a temporary original. Compatibility forks and PRs remain temporary.
+When the user says "use this fork <url>", pass that URL as `fork` to
+inspect_model, plan_release and start_release for the single text model.
+Never send a URL to adopt_runtime: adoption only takes a local built checkout.
 Use check_runtime_updates to show an exact target, then prepare_runtime only
 after the user approves that runtime action and storage choice. An update
 requires update_approved=true; model approval never implies runtime-update
@@ -35,7 +38,7 @@ Do NOT call `research_trending` to go looking for a model the user named. Trendi
 
 ## The sweep, in order
 
-1. `research_trending` — the top trending models, filtered to original text-capable base models, each one sized and checked against this machine, plus the separate voice backend catalog. Run it once. `get_report` re-reads the text result without paying for it again.
+1. `research_trending` — trending original base models: text candidates get full quant-sweep estimates, other tasks get route statuses, plus the voice catalog. Ready does not mean accepted. Run it once. `get_report` re-reads the text result without paying for it again.
 2. Present the result. Lead with what is runnable, cheapest first. For each one the user needs four things to decide: how big it is, how long it will take, what it costs in disk, and anything that makes it risky or unusual. Be concrete — "2.6 h, 132 GB peak, needs a fork build" beats "should be fine". Present supported voice models separately, including their TTS/ASR track, runtime, companion-file requirements, and the complete source-specific quant set reported by the native converter.
 3. Ask which ones to do. Then stop and wait. If the user's answer is ambiguous, ask again rather than guessing generously.
 4. `plan_release` to confirm exactly what will happen, then `start_release` once they have said yes. It runs for hours; that is expected. Results carry a `run_id`; `list_runs` shows recorded runs.

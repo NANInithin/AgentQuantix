@@ -80,6 +80,20 @@ aqx runs --pipeline text
 aqx run --resume RUN_ID
 ```
 
+**Forks:** `--fork` builds from a specific llama.cpp fork or ref instead of the
+upstream default. It takes a GitHub URL or `owner/repo`, optionally with `#ref`
+or `@ref`, and applies to exactly one named text-generation model. The same
+flag works on `aqx inspect`, `aqx plan` and `aqx run`:
+
+```sh
+aqx plan org/model --task text-generation --fork owner/llama.cpp@<sha>
+aqx run org/model --task text-generation --fork https://github.com/owner/llama.cpp#branch
+```
+
+`--resume` keeps the fork recorded in the run, so do not pass `--fork` with it.
+`--no-fork-hunt` skips the automatic search for engine forks and open PRs when a
+source does not resolve.
+
 **Quality gate:** No text-generation family or precision has accepted native
 evidence in the support matrix; the native recipe acceptance requires
 conversion, quantization, inference, and the expected-text check in
