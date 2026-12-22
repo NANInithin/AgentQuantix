@@ -54,6 +54,15 @@
   fails.
 - Publish the landing page on GitHub Pages at
   <https://agentquantix.naninithin.me>; see [website docs](docs/WEBSITE.md).
+- Add an opt-in post-quantization response check for text runs (#19): probe the
+  machine before quantization, show every planned quant with its size, whether
+  this machine can host it for local inference and how likely it is to change
+  behaviour, then host each chosen quant after it is generated and before it is
+  uploaded, ask it a short deterministic prompt suite and compare the answers
+  with the original. A quant that answers worse than the reference is reported,
+  never held back: the check cannot change what happens to a file. Never
+  enabled without an explicit opt-in, never offered when no llama-server
+  exists, and never able to fail a sweep.
 
 ## 0.5.8 — unreleased development
 

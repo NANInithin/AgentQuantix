@@ -163,17 +163,25 @@ class Status:
                                             indent=2))
 
     def _read(self):
-        # Both keys are always present in the returned dict, whatever the file
-        # holds. The quant loop indexes ["uploaded"] on every iteration, and a
-        # status.json written by an older script — or half-written by a run
-        # that was killed mid-flush — would otherwise raise a KeyError deep
-        # inside an otherwise recoverable batch.
+        # "generated" and "uploaded" are always present in the returned dict,
+        # whatever the file holds. The quant loop indexes ["uploaded"] on every
+        # iteration, and a status.json written by an older script - or
+        # half-written by a run that was killed mid-flush - would otherwise
+        # raise a KeyError deep inside an otherwise recoverable batch.
+        #
+        # Every OTHER list key is preserved rather than dropped. A run that
+        # records a new kind of progress (the response check marks "checked")
+        # would otherwise lose it on the very next read-modify-write, and a
+        # resumed run would repeat work it had already done.
         try:
             data = json.loads(self.path.read_text())
         except Exception:
             data = {}
-        return {"generated": list(data.get("generated") or []),
-                "uploaded": list(data.get("uploaded") or [])}
+        status = {key: list(value) for key, value in (data or {}).items()
+                  if isinstance(value, list)}
+        status.setdefault("generated", [])
+        status.setdefault("uploaded", [])
+        return status
 
     def load(self):
         if self.lock:

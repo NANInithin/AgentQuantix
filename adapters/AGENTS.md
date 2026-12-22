@@ -45,6 +45,12 @@ Do NOT call `research_trending` to go looking for a model the user named. Trendi
 5. Verification runs automatically at the end of a run. Report what actually landed — including anything missing — rather than assuming the run did what it intended.
 6. Then write the model card yourself. `get_card_facts`, then `write_model_card` with your own `content`. This is the one part of the job that is genuinely writing, and it is yours.
 
+## Response checks (text, opt-in)
+
+A response check hosts a freshly generated quant locally, asks it a short prompt suite and compares the answers with the original - after the quant is built and before it is uploaded. It costs real compute per quant, so it is never on by default and you must not enable it on your own initiative.
+
+`plan_release` returns a `response_check` section for text plans: whether this machine can host quants at all, the compute it measured, and per quant whether it fits and how likely it is to change behaviour. Show that table when the user asks about quality, and offer the check as an option: `recommended` is the high-drift set the machine can host, `all` is everything. Pass what they choose to `start_release` as `response_check` - `{"enabled": true, "select": "recommended"}` or `{"enabled": true, "quants": ["Q4_K_M"]}` - and report the per-quant verdicts afterwards. A quant can answer *better* than the original, not only worse, so report wins as well as losses. The check only reports: a quant that regressed is still uploaded, so say what changed and let the user decide what to do.
+
 ## Media releases
 
 Image, image-editing, video, and audio-video models use the independent pinned
