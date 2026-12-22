@@ -252,7 +252,8 @@ def _select_interactively(result, preselected, *, allow_runtime_setup=False):
 # Options that only one pipeline understands. Each defaults to None so a value
 # the user actually typed can be told apart from the pipeline's own default.
 TEXT_OPTIONS = {"upload_workers", "quantize_workers", "queue_depth", "quantize_threads",
-                "xet", "keep_fork"}
+                "xet", "keep_fork", "check_responses", "check_quants",
+                "check_reference", "response_suite"}
 VOICE_OPTIONS = {"language", "pocket_language", "speaker", "review",
                  "max_roundtrip_wer", "max_wer_regression"}
 MEDIA_OPTIONS = {"component", "contract", "profile", "init_image", "end_image", "ref_image",
@@ -284,6 +285,54 @@ def _text_run_options(args):
         queue_depth=pick(getattr(args, "queue_depth", None), config.QUEUE_DEPTH),
         quantize_threads=pick(getattr(args, "quantize_threads", None), config.QUANTIZE_THREADS),
         sequential=bool(args.sequential) or config.SEQUENTIAL)
+
+
+def _ask_response_check(rows, profile):
+    """The opt-in question, asked once per model before anything is built."""
+    _print("")
+    _print("  A response check hosts each chosen quant locally, asks it a short "
+           "suite of questions and compares the answers with the original.")
+    _print("  It runs after a quant is built and before it is uploaded, and it "
+           "costs time per quant.")
+    if input("  Check responses? [y/N] ").strip().casefold() not in ("y", "yes"):
+        return False, ""
+    return True, input("  Which quants? (numbers/names, comma separated, 'all', "
+                       "'recommended', blank = none) ")
+
+
+def _response_check(args, jobs):
+    """The opt-in response check for a text run. None means switched off.
+
+    Flags win; otherwise an interactive session is asked. A tool or a script
+    that cannot be asked gets no check at all - opting in has to be explicit,
+    because it spends real compute.
+    """
+    from .pipeline import response_check as check_mod
+    enabled = getattr(args, "check_responses", None)
+    if enabled is False:
+        return None
+    raw = (getattr(args, "check_quants", None) or "").strip()
+    select, quants = None, ()
+    if raw:
+        if raw.casefold() in ("all", "recommended"):
+            select = raw.casefold()
+        else:
+            quants = tuple(part.strip() for part in raw.split(",") if part.strip())
+    if enabled is None and (select or quants):
+        enabled = True                  # naming quants is the opt-in
+    if enabled and not select and not quants:
+        select = "recommended"          # --check-responses on its own
+    interactive = sys.stdin.isatty() and not getattr(args, "yes", False)
+    asking = enabled is None and interactive
+    return check_mod.ResponseCheck(
+        enabled=enabled, quants=quants, select=select,
+        reference=getattr(args, "check_reference", None) or "auto",
+        suite_path=getattr(args, "response_suite", None),
+        ask=_ask_response_check if asking else None,
+        log=_print,
+        # The table is only worth printing to someone who can act on it: an
+        # interactive session, an explicit opt-in, or a dry run.
+        verbose=bool(asking or enabled or getattr(args, "dry_run", False)))
 
 
 def _confirm(args, question):
@@ -514,6 +563,13 @@ def _execute_text(args, jobs, options, result=None, resumed=False):
                   "  --sequential would cut the peak to "
                   f"{max(feasibility.peak_disk_for(j.assessment, sequential=True) for j in jobs):.0f} GB."))
 
+    # The response check is decided HERE, before anything is downloaded: the
+    # user sees what this machine can host and which quants are worth the
+    # compute, and answers once. run_jobs would otherwise ask mid-sweep.
+    check = _response_check(args, jobs)
+    if check is not None:
+        check.prepare(jobs, interactive=not args.dry_run)
+
     if args.dry_run:
         _print("\n--dry-run: stopping before any download, build or upload.")
         for job in jobs:
@@ -527,8 +583,9 @@ def _execute_text(args, jobs, options, result=None, resumed=False):
 
     for job in jobs:
         _announce_resume(f"text:{job.base_name}")
-    outcome = run_mod.run_jobs(jobs, options=options,
-                               clean_forks=not args.keep_fork)
+    outcome = run_mod.run_jobs(
+        jobs, options=options, clean_forks=not args.keep_fork,
+        **({"response_check": check} if check is not None else {}))
     failed = bool(outcome.get("incomplete")) or any(
         entry.get("failures") for entry in outcome["jobs"].values())
 
@@ -1079,6 +1136,31 @@ def _add_release_options(parser, *, execution):
                  "uploads on the faster plain-HTTP path.")
         text.add_argument("--keep-fork", action="store_true", default=None,
                           help="keep any fork checkout after the run")
+
+    check = parser.add_argument_group(
+        "response check (text)",
+        "Opt-in: after a quant is generated and before it is uploaded, host it "
+        "locally, run a short prompt suite and compare it with the original.")
+    check.add_argument("--check-responses", dest="check_responses",
+                       action="store_true", default=None,
+                       help="text: enable the response check (implies "
+                            "--check-quants recommended unless quants are named)")
+    check.add_argument("--no-check-responses", dest="check_responses",
+                       action="store_false",
+                       help="text: never run the response check (the default)")
+    check.add_argument("--check-quants", dest="check_quants", default=None,
+                       metavar="LIST",
+                       help="text: which quants to check - all, recommended, or "
+                            "a comma-separated list of names or row numbers")
+    check.add_argument("--check-reference", dest="check_reference", default=None,
+                       choices=("auto", "original", "best"),
+                       help="text: compare against the original BF16, the best "
+                            "quant on disk, or auto (default: original when it "
+                            "fits, otherwise the best quant)")
+    check.add_argument("--response-suite", dest="response_suite", default=None,
+                       metavar="FILE",
+                       help="text: JSON prompt suite to use instead of the "
+                            "built-in one")
 
     bundle = parser.add_argument_group("voice, media, retrieval and multimodal bundles")
     bundle.add_argument("--target", help="target repository (defaults to your namespace)")

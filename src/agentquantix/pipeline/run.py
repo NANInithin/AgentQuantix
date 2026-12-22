@@ -102,9 +102,16 @@ def _hub_files(api, repo_id):
 
 
 def process(job: Job, llama_dir, llama_quantize, llama_imatrix,
-            options: RunOptions | None = None, on_event=None):
+            options: RunOptions | None = None, on_event=None,
+            response_check=None):
     """Run one job to completion. Returns a result dict; never raises for a
-    quant-level problem."""
+    quant-level problem.
+
+    `response_check` is an optional pipeline.response_check.ResponseCheck. It
+    runs after a quant is generated and before it is handed to the uploader,
+    and it never raises into the sweep: a check that cannot run records why and
+    the quant is published exactly as it would have been.
+    """
     options = options or RunOptions.from_config()
 
     def emit(kind, **fields):
@@ -119,6 +126,13 @@ def process(job: Job, llama_dir, llama_quantize, llama_imatrix,
     status = Status(job.status_file, lock=state_lock)
     stop_uploads = threading.Event()
     slots = threading.BoundedSemaphore(options.concurrent_quants)
+
+    # Response-check bookkeeping. `checked` comes from status.json so a resumed
+    # run does not pay for the same quant twice.
+    records = []
+    checked = set(status.load().get("checked") or []) if response_check else set()
+    if response_check is not None:
+        response_check.bind(llama_dir)
 
     api = HfApi(token=config.TOKEN)
     hub_files = _hub_files(api, job.target_repo)
@@ -432,6 +446,22 @@ def process(job: Job, llama_dir, llama_quantize, llama_imatrix,
                  gb=round(out.stat().st_size / GB, 2),
                  minutes=round(elapsed / 60, 1))
 
+        # The response check runs HERE: the quant is finished, it is still on
+        # disk, and nothing has been published. That is the only moment at
+        # which the verdict can be reported next to the file it describes. It
+        # never changes what happens to the file - a quant that answered worse
+        # than the reference uploads exactly as it would have been.
+        if (response_check is not None and out.name not in checked
+                and response_check.wants(job, quant)):
+            checked.add(out.name)
+            record = response_check.check(job, quant, out, root=job.work_dir)
+            records.append(record)
+            status.mark("checked", out.name)
+            summary = record.get("summary") or {}
+            emit("response-check", quant=quant, verdict=summary.get("verdict"),
+                 passed=summary.get("passed"), total=summary.get("total"),
+                 error=record.get("error"))
+
         # Hand off and start the next quantize immediately. Blocks only when
         # the upload queue is full, which is exactly the disk bound working.
         send(out, keep=False)
@@ -498,15 +528,25 @@ def process(job: Job, llama_dir, llama_quantize, llama_imatrix,
     else:
         print(f"\n[{job.base_name}] done in {hours:.1f} h - all quants "
               "generated and uploaded.")
+    if response_check is not None and records:
+        directory = response_check.write_records(job, records)
+        print(f"[{job.base_name}] response-check records: {directory}")
+
     emit("done", hours=round(hours, 2), failures=len(failures))
 
     return {"job": job.base_name, "repo": job.target_repo,
             "hours": round(hours, 2), "failures": failures,
-            "uploaded": sorted(hub_files), "skipped": False}
+            "uploaded": sorted(hub_files), "skipped": False,
+            "response_checks": [{"quant": record["quant"],
+                                 "verdict": (record.get("summary") or {}).get("verdict"),
+                                 "passed": (record.get("summary") or {}).get("passed"),
+                                 "total": (record.get("summary") or {}).get("total"),
+                                 "error": record.get("error")}
+                                for record in records]}
 
 
 def run_jobs(jobs, options: RunOptions | None = None, on_event=None,
-             clean_forks=True):
+             clean_forks=True, response_check=None):
     """Run several jobs, sharing one build per fork. Returns a report dict.
 
     Ordering is the caller's; the CLI sorts smallest-first so any pipeline
@@ -519,6 +559,14 @@ def run_jobs(jobs, options: RunOptions | None = None, on_event=None,
                          "`hf auth login`.")
     print(f"Sweep concurrency: {options.describe()}")
     print()
+
+    # Probe, tabulate and (when a caller supplied `ask`) ask BEFORE any
+    # download, conversion or quantization starts, so the decision to spend
+    # compute on response checks is made with the machine's numbers in front of
+    # the user rather than hours into a sweep.
+    if (response_check is not None and not response_check.decided
+            and response_check.enabled is not False):
+        response_check.prepare(jobs)
 
     started = time.time()
     report, forks_used = {}, {}
@@ -549,9 +597,13 @@ def run_jobs(jobs, options: RunOptions | None = None, on_event=None,
                           f"build, skipping: {missing}")
                     job.quants = [q for q in job.quants if q in available]
 
+            # Only passed when set, so a caller (or a test double) that
+            # predates the response check keeps working unchanged.
+            extra = ({"response_check": response_check}
+                     if response_check is not None else {})
             report[job.base_name] = process(
                 job, llama_dir, quantize, imatrix, options=options,
-                on_event=on_event)
+                on_event=on_event, **extra)
         except KeyboardInterrupt:
             raise
         except Exception as e:

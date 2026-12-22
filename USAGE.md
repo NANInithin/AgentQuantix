@@ -80,6 +80,54 @@ aqx runs --pipeline text
 aqx run --resume RUN_ID
 ```
 
+**Forks:** `--fork` builds from a specific llama.cpp fork or ref instead of the
+upstream default. It takes a GitHub URL or `owner/repo`, optionally with `#ref`
+or `@ref`, and applies to exactly one named text-generation model. The same
+flag works on `aqx inspect`, `aqx plan` and `aqx run`:
+
+```sh
+aqx plan org/model --task text-generation --fork owner/llama.cpp@<sha>
+aqx run org/model --task text-generation --fork https://github.com/owner/llama.cpp#branch
+```
+
+`--resume` keeps the fork recorded in the run, so do not pass `--fork` with it.
+`--no-fork-hunt` skips the automatic search for engine forks and open PRs when a
+source does not resolve.
+
+**Response check (opt-in):** before quantization starts, `aqx run` probes the
+machine and shows every planned quant with its size, whether this machine can
+host it for local inference, and how likely it is to change behaviour. Nothing
+is checked unless you opt in:
+
+```sh
+aqx run org/model --check-responses
+aqx run org/model --check-quants all
+aqx run org/model --check-quants Q4_K_M,Q2_K
+aqx run org/model --response-suite suite.json
+```
+
+Each chosen quant is hosted locally after it is generated and before it is
+uploaded, asked a short deterministic suite (arithmetic, formatting, JSON,
+copying) and compared with the original - the BF16 source when it fits, the
+highest-precision quant already on disk otherwise. `recommended` (the default
+for `--check-responses`) is the high-drift quants this machine can host;
+`all` is everything. A case the quant gets right and the reference gets wrong
+is reported as a win, not just a difference, because a smaller quant can answer
+better than the original. Results are printed per quant and written to
+`response-checks/` in the run's work directory.
+
+`--check-reference auto|original|best` chooses what to compare against. A
+quant that answers worse than the reference is reported, never held back: the
+check cannot change what happens to a file, so the upload continues either way.
+`--response-suite FILE` replaces the built-in cases; add
+`"include_builtin": true` to the JSON to run yours alongside them, and reuse a
+built-in case id to override just that question.
+
+A non-interactive run never asks and never enables the check on its own, and
+the check is not offered at all when no `llama-server` is available. The agent
+tools take the same choice as `response_check` on `start_release`;
+`plan_release` returns the machine's numbers and the per-quant table.
+
 **Quality gate:** No text-generation family or precision has accepted native
 evidence in the support matrix; the native recipe acceptance requires
 conversion, quantization, inference, and the expected-text check in

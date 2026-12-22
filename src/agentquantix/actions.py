@@ -97,6 +97,32 @@ def text_options(sequential=False, upload_workers=None, quantize_threads=None):
     return options
 
 
+def _response_check_preview(jobs):
+    """What a response check could do on this machine, for the plan.
+
+    Probing is local and cheap, but it must never be able to break planning: a
+    machine with no GPU tooling still gets a plan, just without the preview.
+    """
+    from .pipeline import response_check as check_mod
+    try:
+        profile = check_mod.compute_profile()
+        binary, source = check_mod.resolve_binary(None)
+        return {
+            "available": bool(binary),
+            "binary": str(binary) if binary else None,
+            "binary_source": source,
+            "profile": profile,
+            "jobs": {job.base_name: check_mod.quant_table(
+                list(job.all_quants or job.quants),
+                assessment=job.assessment, sysinfo=profile) for job in jobs},
+            "note": ("opt-in: a chosen quant is hosted locally, asked a short "
+                     "prompt suite and compared with the original after it is "
+                     "generated and before it is uploaded"),
+        }
+    except Exception as e:
+        return {"available": False, "error": f"{type(e).__name__}: {e}"}
+
+
 def text_plan(models, options, *, fork=None, hunt_forks=True):
     assessments = assessments_for(models, fork=fork, hunt_forks=hunt_forks)
     blocked = [a for a in assessments if a["verdict"] == "blocked"]
@@ -114,6 +140,7 @@ def text_plan(models, options, *, fork=None, hunt_forks=True):
         "publication": "each GGUF is uploaded as soon as it is built, then verified and carded",
         "concurrency": options.describe(),
         "quants_on_disk_at_once": options.concurrent_quants,
+        "response_check": _response_check_preview(jobs),
         "blocked": [{"repo_id": a["repo_id"], "why": a["blockers"]} for a in blocked],
         "already_done": [{"repo_id": a["repo_id"], "target_repo": a["target_repo"],
                           "published": a["published_count"]} for a in done],
@@ -137,7 +164,8 @@ def text_plan(models, options, *, fork=None, hunt_forks=True):
     }
 
 
-def start_text(models, options, *, user_approved, on_event=None, fork=None, hunt_forks=True):
+def start_text(models, options, *, user_approved, on_event=None, fork=None,
+               hunt_forks=True, response_check=None):
     """Run approved text jobs, then verify and publish a floor card."""
     from . import hub, runtime_control
     from .pipeline import run as run_mod
@@ -167,7 +195,13 @@ def start_text(models, options, *, user_approved, on_event=None, fork=None, hunt
                 if job.runtime_snapshot and job.runtime_snapshot["identity"] != handle.identity:
                     raise ValueError("these jobs require different frozen runtimes; resume them separately")
                 job.runtime_snapshot = handle.snapshot()
-    outcome = run_mod.run_jobs(jobs, options=options, on_event=on_event)
+    if response_check is not None:
+        # An MCP caller that did not opt in gets the one-line note, not a table
+        # it cannot answer.
+        response_check.verbose = bool(response_check.enabled)
+    outcome = run_mod.run_jobs(
+        jobs, options=options, on_event=on_event,
+        **({"response_check": response_check} if response_check is not None else {}))
     # Our cached repo listing is stale now that the run published.
     hub.forget_our_repos()
 

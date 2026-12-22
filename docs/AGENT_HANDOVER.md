@@ -1,10 +1,10 @@
-# Agent handover — 30 October 2026
+# Agent handover — 22 December 2026
 
 ## 0.6.0 consolidation state
 
-The current work is documentation-only on
-`devin/1793334635-0.6.0-consolidation`. The package version remains **0.4.5**;
-no capability or version change is part of this branch. The consolidated
+The 0.6.0 consolidation branch merged as PR #8 on 30 October 2026, and
+`main` has since taken the operational and voice-routing work listed below. The
+package version remains **0.4.5** and no release has been cut. The consolidated
 support view is [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md), the release notes are
 [draft only](RELEASE_NOTES_0_6_0.md), and the item-by-item status is in
 [RELEASE_0_6_0_CHECKLIST_STATUS.md](RELEASE_0_6_0_CHECKLIST_STATUS.md).
@@ -25,11 +25,44 @@ not been established.
 - Approve any release version, tag, package/model publication, or announcement.
   The source package is still 0.4.5 and the 0.6.0 notes are a draft.
 
+## Merged since the 0.6.0 consolidation
+
+`main` is at `d47df8a`. Nothing here changes the package version, the support
+matrix, or any acceptance claim; the accepted cells are still the Linux x86_64
+CPU ones in [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md).
+
+- **Runtime recovery** (`ae3d8da`): a persistent runtime record whose folder was
+  deleted is dropped so the engine is adopted or reinstalled, and a build
+  directory configured for another CMake generator or source is moved aside.
+  `aqx research` skips candidates when the audio.cpp runtime is unusable.
+- **Website** (#10–#13): landing page on GitHub Pages at
+  <https://agentquantix.naninithin.me> with its own build and deploy workflow.
+- **Text forks** (#14): `aqx run <model> --fork <url|owner/repo>[#ref|@ref]`
+  builds from a user-selected llama.cpp fork; the publisher fork search is
+  wider and commit-pinned fork refs are fetched before building.
+- **Voice family matching** (#16, closes #15): fuzzy matching no longer counts
+  organisation prefixes or single generic tokens.
+- **Upstream capability hunt** (#18, closes #17 for audio.cpp): a voice
+  repository that resolves to no installed family now reports an upstream lead
+  with the exact revision, whether the update alone resolves it, or an
+  ambiguity that needs `--family`. The lead never performs the runtime update.
+  The other engines are still out of scope: vision.cpp is pinned at its latest
+  release, and depth-anything.cpp, ultralytics-ggml, rf-detr.cpp and clip.cpp
+  publish no GitHub releases, so a hunt there needs a default-branch fallback.
+- **Generated adapters** had drifted from `agent/prompt.py` (the `--fork`
+  guidance and the reworded `research_trending` step were missing);
+  `scripts/sync_adapters.py` was rerun on 22 December 2026. Keep regenerating
+  those files instead of hand-editing them.
+
+Issue #19 (opened 22 December 2026) proposes an opt-in, hardware-gated
+post-quantization response evaluation before upload. It is unstarted, no
+decision is recorded, and it is not part of the approved 0.5.1–0.6.0 plan.
+
 ## Start here
 
 The user approved the [0.5.1–0.6.0 implementation plan](RELEASE_0_6_0_PLAN.md).
 0.5.1 (shared runtime lifecycle) and **0.5.2 (shared task router, unified CLI
-and agent actions)** and **0.5.3 (retrieval)** are implemented in local source.
+and agent actions)** and **0.5.3 (retrieval)** are implemented on `main`.
 The package version remains 0.4.5. Native acceptance for the tested 0.5.3
 model/precision matrix is complete on Linux CPU, including llama.cpp at
 `8642541b255bfb5dc39cd351a178be09013a55d6` with the llama-server-only runtime
@@ -237,9 +270,12 @@ post-0.5.3 engine builders and task pipelines are not implemented yet.
 
 ## Validation and local environment
 
-Last full offline run: **434 passed** on Windows / Python 3.14. Ruff correctness
-and unused-import checks passed. Wheel/sdist building and extracted-wheel CLI
-help/runtime inventory plus stdio MCP initialization/tool discovery passed during
+Last full offline run: **771 passed, 1 skipped** on Linux / Python 3.14.2 at
+`d47df8a` (22 December 2026), with the CI Ruff selection
+(`E9,F63,F7,F82,F401`) clean on the same tree. The 30 October session on
+Windows / Python 3.14 recorded 434 passed, Ruff correctness and unused-import
+checks passing, and wheel/sdist building plus extracted-wheel CLI help/runtime
+inventory and stdio MCP initialization/tool discovery passing during
 development. The last packaging smoke preceded final control-flow hardening;
 rebuild distribution artifacts before any release/install acceptance claim.
 
@@ -247,6 +283,8 @@ The original `.venv` launcher could not execute in this environment. A working
 isolated development environment was created at `.venv-dev`, with `[dev,media]`
 dependencies and Ruff. `.venv-dev`, `.uv-cache`, `.cache` and `.test-*`
 directories are ignored; they are not handover artifacts or release outputs.
+The current Linux checkout has no `.venv` or `.venv-dev`; the suite runs on the
+system Python 3.14.2 with pytest 9.2.0.
 
 Run from the repository root in PowerShell:
 
@@ -254,6 +292,15 @@ Run from the repository root in PowerShell:
 .\.venv-dev\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp .test-next-agent-tmp
 .\.venv-dev\Scripts\ruff.exe check --no-cache --select E9,F63,F7,F82,F401 src tests scripts
 .\.venv-dev\Scripts\python.exe scripts/sync_adapters.py
+git diff --check
+```
+
+The same checks in the Linux checkout:
+
+```sh
+python3 -m pytest -q -p no:cacheprovider
+ruff check --no-cache --select E9,F63,F7,F82,F401 src tests scripts
+python3 scripts/sync_adapters.py
 git diff --check
 ```
 

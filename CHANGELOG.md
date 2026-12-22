@@ -28,6 +28,41 @@
   see [forecasting status](docs/FORECASTING_STATUS.md).
 - Resolve detection and depth runs through the shared `vision:` run index and
   resume vision-engine releases against their frozen runtime snapshots.
+- Recover from a deleted persistent runtime folder or a build directory
+  configured for another CMake generator or source: drop the stale record so the
+  engine is adopted or reinstalled, and move aside the foreign build directory.
+  `aqx research` skips candidates when the audio.cpp runtime is unusable instead
+  of aborting the sweep, and `[full]` now includes `sentence-transformers` and
+  `numpy` for embeddings quality checks.
+- Accept a user-selected llama.cpp fork for text runs with
+  `aqx run <model> --fork <url|owner/repo>[#ref|@ref]`; widen the publisher fork
+  search, resolve researched shorthand before fork reassessment, fetch
+  commit-pinned fork refs before building, and take full repo ids literally when
+  reassessing with a fork.
+- Stop voice fuzzy family matching from counting organisation prefixes and
+  single generic tokens, so `meta-models/*` repositories no longer resolve to
+  `mms_forced_aligner` (#15).
+- Report an upstream audio.cpp capability lead when a voice repository does not
+  resolve to a family declared by the installed runtime: read the whole upstream
+  model-spec catalog through the runtime lifecycle, score it with the same
+  matcher an update would run, and say whether the update alone resolves the
+  family or whether the match is ambiguous and needs `--family`. The lead names
+  the exact revision and never performs the runtime update. Covered for
+  audio.cpp only (#17); the remaining engines need a default-branch fallback.
+- Resolve `source_metadata` with the caller's track, keep the GGUF guard on the
+  ambiguity-fallback path, and fail closed when an upstream model-spec download
+  fails.
+- Publish the landing page on GitHub Pages at
+  <https://agentquantix.naninithin.me>; see [website docs](docs/WEBSITE.md).
+- Add an opt-in post-quantization response check for text runs (#19): probe the
+  machine before quantization, show every planned quant with its size, whether
+  this machine can host it for local inference and how likely it is to change
+  behaviour, then host each chosen quant after it is generated and before it is
+  uploaded, ask it a short deterministic prompt suite and compare the answers
+  with the original. A quant that answers worse than the reference is reported,
+  never held back: the check cannot change what happens to a file. Never
+  enabled without an explicit opt-in, never offered when no llama-server
+  exists, and never able to fail a sweep.
 
 ## 0.5.8 — unreleased development
 

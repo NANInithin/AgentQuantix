@@ -46,6 +46,25 @@ ROUTING = {
     "hunt_forks": {"type": "boolean", "default": True,
                    "description": "Search engine forks and open PRs when a source is unresolved."},
 }
+RESPONSE_CHECK = {
+    "response_check": {
+        "type": "object",
+        "description": ("Text only, opt-in. After a quant is generated and before it is "
+                        "uploaded, host it locally, ask it a short prompt suite and compare "
+                        "the answers with the original. Costs real compute per quant, so never "
+                        "pass it unless the user asked for response checks."),
+        "properties": {
+            "enabled": {"type": "boolean",
+                        "description": "True only when the user asked for response checks."},
+            "quants": {**STRINGS, "description": "Quant names to check; use select instead for a set."},
+            "select": {"type": "string", "enum": ["all", "recommended"],
+                       "description": "'recommended' is the high-drift quants this machine can host."},
+            "reference": {"type": "string", "enum": ["auto", "original", "best"],
+                          "description": "Compare against the original BF16, the best quant on disk, or auto."},
+            "suite": {"type": "string", "description": "Path to a JSON prompt suite instead of the built-in one."},
+        },
+    },
+}
 TEXT_OPTIONS = {
     "sequential": {"type": "boolean", "default": False,
                    "description": "Text: quantize, upload, delete one at a time - one quant on "
@@ -53,7 +72,31 @@ TEXT_OPTIONS = {
                                   "components sequentially."},
     "upload_workers": {"type": "integer",
                        "description": "Text: concurrent uploads; each costs one more quant of peak disk."},
+    **RESPONSE_CHECK,
 }
+
+
+def _response_check(spec):
+    """The opt-in response check from a tool call. None means off.
+
+    A tool cannot ask a question, so opting in has to be explicit: without
+    `enabled` (or a named selection) nothing is checked, and a run that never
+    asked for it spends no compute on it.
+    """
+    if not spec:
+        return None
+    from ..pipeline import response_check as check_mod
+    quants = tuple(spec.get("quants") or ())
+    select = spec.get("select")
+    enabled = spec.get("enabled")
+    if enabled is None and (quants or select):
+        enabled = True                     # naming quants is the opt-in
+    if not enabled:
+        return None
+    return check_mod.ResponseCheck(
+        enabled=True, quants=quants, select=select or ("recommended" if not quants else None),
+        reference=spec.get("reference") or "auto",
+        suite_path=spec.get("suite"))
 BUNDLE_OPTIONS = {
     "target_repo": STRING,
     "quants": {**STRINGS, "description": "Voice/media/retrieval/multimodal/vision: selected native quant types."},
@@ -437,7 +480,8 @@ def _start(arguments):
                                        arguments.get("quantize_threads"))
         events = []
         return actions.start_text(models, options, user_approved=True, on_event=events.append,
-                                  fork=arguments.get("fork"), hunt_forks=arguments.get("hunt_forks", True))
+                                  fork=arguments.get("fork"), hunt_forks=arguments.get("hunt_forks", True),
+                                  response_check=_response_check(arguments.get("response_check")))
     if pipeline == RETRIEVAL:
         if len(models) > 1:
             raise ValueError("retrieval releases run one model per call")
